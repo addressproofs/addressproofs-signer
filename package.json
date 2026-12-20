@@ -1,6 +1,6 @@
 {
 	"name": "@addressproofs/signer",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Prove a crypto address to AddressProofs from a server, HSM or custody platform, on 30+ chains: prepare, sign the payload, complete.",
 	"license": "Apache-2.0",
 	"repository": {
@@ -41,7 +41,8 @@
 	"scripts": {
 		"build": "tsc -p tsconfig.json",
 		"test": "vitest run",
-		"prepublishOnly": "npm run build && npm test"
+		"prepublishOnly": "npm run build && npm test",
+		"prepare": "tsc -p tsconfig.json"
 	},
 	"dependencies": {
 		"@noble/curves": "^2.5.0",

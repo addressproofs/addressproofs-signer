@@ -71,6 +71,33 @@ page. Check with a dry run first.
 approval step between preparing and signing: complete before `expires_at`, or
 prepare again.
 
+### Multisig and Safe
+
+Several keys sign the same payload; pass them as `signers`, in any order:
+
+```ts
+// Bitcoin-family multisig (P2WSH, P2SH-P2WSH, P2SH): give the script.
+await prove({ link, chain: "bitcoin", address: "bc1q…", script: "5221…53ae", signers: [coSignerA, coSignerB] });
+
+// Safe (v1.3 and later), on the network the verification was created for.
+await prove({ link, chain: "ethereum", address: safeAddress, format: "safe", signers: [ownerA, ownerB] });
+```
+
+Any other contract wallet: `format: "erc1271"`, and `sign` returns the
+signature the wallet accepts in `isValidSignature(payload, signature)`.
+
+### Test payments
+
+For an address that can't sign, when the exchange has test payments on:
+
+```ts
+import { completePayment, preparePayment } from "@addressproofs/signer";
+
+const p = await preparePayment({ link, chain: "bitcoin", address });
+// Send exactly p.payment.amount to p.payment.to (with p.payment.memo, if any), from `address`.
+await completePayment(link, p, txid); // { status: "awaiting_payment" }: AddressProofs watches the chain
+```
+
 ## Command line
 
 ```sh
@@ -85,6 +112,13 @@ addressproofs-sign --link "<url>" --chain cosmos-hub --address cosmos1… --publ
 # ADDRESSPROOFS_KEY_TYPE (and _CHAIN, _ADDRESS, _FORMAT, _PAYLOAD_IS_DIGEST),
 # and prints the plain signature as hex.
 addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --signer-cmd "my-hsm sign --key ops-1"
+
+# Multisig co-signers or Safe owners: repeat the key.
+addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --script 5221…53ae --key-env KEY_A --key-env KEY_B
+
+# A test payment: first the details, then, after paying, the transaction id.
+addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --test-payment
+addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --test-payment --txid <id>
 
 # Only show the statement and what would be signed:
 addressproofs-sign --link "<url>" --chain tron --address T… --dry-run

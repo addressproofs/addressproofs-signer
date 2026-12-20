@@ -122,3 +122,59 @@ describe("prove: prepare, sign, complete", () => {
 		await expect(prove({ link: LINK, chain: "solana", address: "x", sign: privateKeySigner(secp256k1.utils.randomSecretKey()), fetch: fetchStub })).rejects.toMatchObject({ message: "This verification link has expired.", status: 410 });
 	});
 });
+
+describe("v0.3: P-256, several signers, test payments", () => {
+	const LINK = "https://verify.example/#v=ver_abcdefghij0123456789&k=TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
+
+	it("p256: ECDSA over the digest, verifies with the key", async () => {
+		const { p256 } = await import("@noble/curves/nist.js");
+		const key = p256.utils.randomSecretKey();
+		const sig = await sign(key, "p256", DIGEST);
+		expect(p256.verify(sig, DIGEST, p256.getPublicKey(key), { prehash: false })).toBe(true);
+	});
+
+	it("several signers sign the same payload and go to complete as a list", async () => {
+		const bodies: any[] = [];
+		const prepared: Prepared = {
+			verification_id: "ver_abcdefghij0123456789", chain: "bitcoin", address: "bc1q", signature_format: "bip322-full", statement: "S", issued_at: "x",
+			sign: { key_type: "secp256k1", payload: bytesToHex(DIGEST), payload_is_digest: true },
+			signers: { threshold: 2, note: "2 of 3" },
+			complete: { url: "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", script: "52ae", signatures: [] } },
+			expires_at: "2099-01-01T00:00:00Z",
+		};
+		const fetchStub = (async (url: string, init: RequestInit) => {
+			bodies.push(JSON.parse(String(init.body)));
+			return Response.json(url.endsWith("/complete") ? { ok: true, status: "verified" } : prepared);
+		}) as unknown as typeof fetch;
+		const keys = [secp256k1.utils.randomSecretKey(), secp256k1.utils.randomSecretKey()];
+		const r = await prove({ link: LINK, chain: "bitcoin", address: "bc1q", script: "52ae", signers: keys.map((k) => privateKeySigner(k)), fetch: fetchStub });
+		expect(r.status).toBe("verified");
+		expect(bodies[0]).toMatchObject({ script: "52ae" });
+		expect(bodies[1].signatures).toHaveLength(2);
+		expect(bodies[1].signature).toBeUndefined();
+	});
+
+	it("test payments: details, then the txid", async () => {
+		const { preparePayment, completePayment } = await import("../src/index.js");
+		const bodies: any[] = [];
+		const fetchStub = (async (url: string, init: RequestInit) => {
+			bodies.push(JSON.parse(String(init.body)));
+			return Response.json(
+				url.endsWith("/complete")
+					? { ok: true, status: "awaiting_payment" }
+					: {
+							verification_id: "ver_abcdefghij0123456789", method: "test-payment", chain: "bitcoin", address: "bc1q",
+							payment: { to: "bc1qdeposit", amount: "0.00001782" }, txid_required: false,
+							complete: { url: "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", address: "bc1q", method: "test-payment", txid: "" } },
+							expires_at: "2099-01-01T00:00:00Z",
+						},
+			);
+		}) as unknown as typeof fetch;
+		const p = await preparePayment({ link: LINK, chain: "bitcoin", address: "bc1q", fetch: fetchStub });
+		expect(p.payment).toEqual({ to: "bc1qdeposit", amount: "0.00001782" });
+		expect(bodies[0]).toMatchObject({ method: "test-payment" });
+		const r = await completePayment(LINK, p, "ab".repeat(32), { fetch: fetchStub });
+		expect(r.status).toBe("awaiting_payment");
+		expect(bodies[1]).toMatchObject({ method: "test-payment", txid: "ab".repeat(32) });
+	});
+});

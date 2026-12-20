@@ -3,6 +3,7 @@
 // exactly what to sign. With an HSM or a custody platform, pass your own `sign`
 // function to prove() instead.
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
@@ -64,6 +65,11 @@ const SIGN: Record<KeyType, (key: Uint8Array, payload: Uint8Array) => Uint8Array
 			const s = (((k - r * be(key)) % N) + N) % N;
 			if (r !== 0n && s !== 0n) return concatBytes(be32(r), be32(s));
 		}
+	},
+	// ECDSA on P-256 over the digest: r‖s.
+	p256: (key, digest) => p256.sign(digest, key, { prehash: false }),
+	contract: () => {
+		throw new Error("A contract wallet's signature comes from the wallet, not from one key.");
 	},
 	// Monero crypto::generate_signature with the spend secret key (32 bytes, little-endian).
 	"monero-spend": (key, hash) => {

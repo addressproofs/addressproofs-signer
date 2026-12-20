@@ -12,12 +12,12 @@
 // There is no chain logic here, and the only network calls are to the
 // AddressProofs host in the link.
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import type { Prepared, Result, SignRequest, Signer } from "./types.js";
+import type { Prepared, PreparedPayment, Result, SignRequest, Signer } from "./types.js";
 
 export { parsePrivateKey, privateKeySigner } from "./keys.js";
-export type { KeyType, Prepared, Result, SignRequest, Signer } from "./types.js";
+export type { KeyType, Prepared, PreparedPayment, Result, SignRequest, Signer } from "./types.js";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 export class AddressProofsError extends Error {
 	constructor(
@@ -60,8 +60,13 @@ export interface Options {
 	publicKey?: string;
 	/** TON: the wallet's StateInit, base64 BOC. */
 	stateInit?: string;
-	/** Bitcoin: "bip137" or "bip322-simple" (Taproot). Polkadot family: "ed25519" for Ed25519 accounts. */
+	/**
+	 * Bitcoin: "bip137" or "bip322-simple" (Taproot). Polkadot family: "ed25519"
+	 * for Ed25519 accounts. EVM contract wallets: "safe" or "erc1271".
+	 */
 	format?: string;
+	/** Bitcoin-family multisig: the witness script (or P2SH redeem script), hex. */
+	script?: string;
 	/** Your fetch (proxy, timeouts); defaults to the global one. */
 	fetch?: typeof fetch;
 }
@@ -106,6 +111,7 @@ export async function prepare(options: Options): Promise<Prepared> {
 		...(options.publicKey ? { public_key: options.publicKey } : {}),
 		...(options.stateInit ? { state_init: options.stateInit } : {}),
 		...(options.format ? { format: options.format } : {}),
+		...(options.script ? { script: options.script } : {}),
 	});
 }
 
@@ -123,27 +129,71 @@ export function signRequest(prepared: Prepared): SignRequest {
 	};
 }
 
-/** Step 3: send the plain signature back. */
+const toHex = (s: string | Uint8Array) =>
+	typeof s === "string" ? s.trim().replace(/^0x/i, "") : bytesToHex(s);
+
+/** Step 3: send the plain signature back (or several: multisig co-signers, Safe owners). */
 export async function complete(
 	link: string,
 	prepared: Prepared,
-	signature: string | Uint8Array,
+	signature: string | Uint8Array | (string | Uint8Array)[],
 	options: { fetch?: typeof fetch } = {},
 ): Promise<Result> {
 	const { base, secret } = parseLink(link);
-	const hex = typeof signature === "string" ? signature.trim().replace(/^0x/i, "") : bytesToHex(signature);
+	const { signature: _s, signatures: _ss, ...body } = prepared.complete.body;
+	const filled = Array.isArray(signature)
+		? { ...body, signatures: signature.map(toHex) }
+		: { ...body, signature: toHex(signature) };
 	const r = await call<{ status: string; reason?: string }>(
 		options.fetch ?? fetch,
 		onLinkHost(prepared.complete.url, base),
 		secret,
-		{ ...prepared.complete.body, signature: hex },
+		filled,
 	);
 	return { status: r.status, reason: r.reason, verificationId: prepared.verification_id };
 }
 
-/** Prepare, sign and complete in one call. */
-export async function prove(options: Options & { sign: Signer }): Promise<Result> {
+/**
+ * Prepare, sign and complete in one call. `sign` for one key; `signers` for
+ * several (multisig co-signers, Safe owners), each signing the same payload.
+ */
+export async function prove(
+	options: Options & ({ sign: Signer; signers?: never } | { signers: Signer[]; sign?: never }),
+): Promise<Result> {
 	const prepared = await prepare(options);
-	const signature = await options.sign(signRequest(prepared));
+	const req = signRequest(prepared);
+	const signature = options.signers
+		? await Promise.all(options.signers.map((s) => s(req)))
+		: await (options.sign as Signer)(req);
 	return complete(options.link, prepared, signature, { fetch: options.fetch });
+}
+
+/** Test payments, step 1: the deposit address, the exact amount and any memo. */
+export async function preparePayment(
+	options: Omit<Options, "publicKey" | "stateInit" | "format" | "script"> & { chainId?: number },
+): Promise<PreparedPayment> {
+	const { base, id, secret } = parseLink(options.link);
+	return call<PreparedPayment>(options.fetch ?? fetch, `${base}/api/v1/prepare/${id}`, secret, {
+		chain: options.chain,
+		address: options.address,
+		method: "test-payment",
+		...(options.chainId ? { chain_id: options.chainId } : {}),
+	});
+}
+
+/** Test payments, step 2: after paying, say so with the transaction id; AddressProofs then watches the chain. */
+export async function completePayment(
+	link: string,
+	prepared: PreparedPayment,
+	txid: string,
+	options: { fetch?: typeof fetch } = {},
+): Promise<Result> {
+	const { base, secret } = parseLink(link);
+	const r = await call<{ status: string; reason?: string }>(
+		options.fetch ?? fetch,
+		onLinkHost(prepared.complete.url, base),
+		secret,
+		{ ...prepared.complete.body, txid: txid.trim() },
+	);
+	return { status: r.status, reason: r.reason, verificationId: prepared.verification_id };
 }

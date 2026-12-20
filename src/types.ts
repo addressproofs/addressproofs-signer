@@ -11,7 +11,9 @@ export type KeyType =
 	| "bip340"
 	| "bip340-taproot"
 	| "zilliqa-schnorr"
-	| "monero-spend";
+	| "monero-spend"
+	| "p256"
+	| "contract";
 
 /** What to sign, as AddressProofs' prepare call returned it. */
 export interface SignRequest {
@@ -44,6 +46,8 @@ export interface Prepared {
 	statement: string;
 	issued_at: string;
 	sign: { key_type: KeyType; payload: string; payload_is_digest: boolean };
+	/** Several signers (multisig co-signers, Safe owners): who signs, and how many. */
+	signers?: { keys?: string[]; threshold?: number; note: string };
 	complete: { url: string; body: Record<string, unknown> };
 	text?: {
 		message: string;
@@ -51,6 +55,19 @@ export interface Prepared {
 		signature_encoding: string;
 		submit: { url: string; body: unknown };
 	};
+	expires_at: string;
+}
+
+/** The answer of prepare with method "test-payment". */
+export interface PreparedPayment {
+	verification_id: string;
+	method: "test-payment";
+	chain: string;
+	address: string;
+	/** Send exactly this, from the address, in one transaction. */
+	payment: { to: string; amount: string; memo?: string; chain_id?: number };
+	txid_required: boolean;
+	complete: { url: string; body: Record<string, unknown> };
 	expires_at: string;
 }
 
