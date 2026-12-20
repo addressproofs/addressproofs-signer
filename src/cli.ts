@@ -2,7 +2,7 @@
 // addressproofs-sign: prove an address from a terminal or a script.
 //
 //   addressproofs-sign --link "<url>" --chain ethereum --address 0x… --key-env ETH_KEY
-//   addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --signer-cmd "my-hsm sign"
+//   addressproofs-sign --link "<url>" --chain cosmos-hub --address cosmos1… --public-key 02… --signer-cmd "my-hsm sign"
 //   addressproofs-sign --link "<url>" --chain solana --address … --dry-run
 //
 // The key never goes on the command line (it would land in shell history):
@@ -12,33 +12,37 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
 	AddressProofsError,
-	type Chain,
+	complete,
 	prepare,
 	privateKeySigner,
 	type SignRequest,
 	type Signer,
 	signRequest,
-	submit,
+	VERSION,
 } from "./index.js";
 
-const HELP = `addressproofs-sign: prove a crypto address to AddressProofs.
+const HELP = `addressproofs-sign ${VERSION}: prove a crypto address to AddressProofs.
 
-  --link <url>          The verification's url, as the exchange shared it
-  --chain <chain>       bitcoin, ethereum (or evm), solana or tron
-  --address <address>   The address to prove
-  --format <format>     Bitcoin only: bip137 (default) or bip322-simple
+  --link <url>            The verification's url, as the exchange shared it
+  --chain <chain>         A chain id: bitcoin, ethereum (or any EVM chain id), solana,
+                          tron, xrp, cosmos-hub, cardano, polkadot, ton, monero…
+  --address <address>     The address to prove
+  --public-key <hex>      Where the address is a hash of the key (XRP, Cosmos, Cardano,
+                          Sui, Aptos, Tezos, Hedera, Zilliqa, named NEAR accounts)
+  --state-init <base64>   TON: the wallet's StateInit (or --state-init-file <path>)
+  --format <format>       Bitcoin: bip137 or bip322-simple; Polkadot family: ed25519
 
   How to sign (one of):
-  --key-file <path>     A file holding the private key (hex, base58 or a JSON byte array)
-  --key-env <NAME>      An environment variable holding the private key
-  --signer-cmd <cmd>    A command that signs: it gets the message on stdin (UTF-8,
-                        no newline) and ADDRESSPROOFS_* variables, and prints the
-                        signature on stdout
-  --dry-run             Only show what would be signed
+  --key-file <path>       A file holding the private key (hex, base58 or a JSON byte array)
+  --key-env <NAME>        An environment variable holding the private key
+  --signer-cmd <cmd>      A command that signs: it gets the payload as hex on stdin and
+                          ADDRESSPROOFS_KEY_TYPE (and _CHAIN, _ADDRESS, _FORMAT,
+                          _PAYLOAD_IS_DIGEST), and prints the plain signature as hex
+  --dry-run               Only show the statement and what would be signed
 
-Docs: https://addressproofs.com/docs/server-signing`;
+A signature by another key than the address's fails the verification: check
+with --dry-run first. Docs: https://addressproofs.com/docs/server-signing`;
 
-/** Run the user's signing command with the message on stdin. */
 function commandSigner(command: string): Signer {
 	return (req: SignRequest) =>
 		new Promise((resolve, reject) => {
@@ -47,11 +51,11 @@ function commandSigner(command: string): Signer {
 				stdio: ["pipe", "pipe", "inherit"],
 				env: {
 					...process.env,
+					ADDRESSPROOFS_KEY_TYPE: req.keyType,
 					ADDRESSPROOFS_CHAIN: req.chain,
 					ADDRESSPROOFS_ADDRESS: req.address,
 					ADDRESSPROOFS_FORMAT: req.format,
-					ADDRESSPROOFS_SCHEME: req.scheme,
-					ADDRESSPROOFS_ENCODING: req.encoding,
+					ADDRESSPROOFS_PAYLOAD_IS_DIGEST: String(req.payloadIsDigest),
 				},
 			});
 			let out = "";
@@ -64,7 +68,7 @@ function commandSigner(command: string): Signer {
 					? resolve(out.trim())
 					: reject(new Error(`The signer command exited with ${code} and printed no signature.`)),
 			);
-			child.stdin.end(req.message);
+			child.stdin.end(req.payloadHex);
 		});
 }
 
@@ -74,14 +78,22 @@ async function main(): Promise<number> {
 			link: { type: "string" },
 			chain: { type: "string" },
 			address: { type: "string" },
+			"public-key": { type: "string" },
+			"state-init": { type: "string" },
+			"state-init-file": { type: "string" },
 			format: { type: "string" },
 			"key-file": { type: "string" },
 			"key-env": { type: "string" },
 			"signer-cmd": { type: "string" },
 			"dry-run": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
+			version: { type: "boolean" },
 		},
 	});
+	if (values.version) {
+		console.log(VERSION);
+		return 0;
+	}
 	if (values.help || !values.link || !values.chain || !values.address) {
 		console.log(HELP);
 		return values.help ? 0 : 2;
@@ -91,18 +103,22 @@ async function main(): Promise<number> {
 		console.error("Give exactly one of --key-file, --key-env or --signer-cmd (or --dry-run).");
 		return 2;
 	}
-	const options = {
+	const stateInit = values["state-init-file"]
+		? readFileSync(values["state-init-file"], "utf8").trim()
+		: values["state-init"];
+	const prepared = await prepare({
 		link: values.link,
-		chain: values.chain as Chain,
+		chain: values.chain,
 		address: values.address,
-		...(values.format ? { format: values.format as "bip137" | "bip322-simple" } : {}),
-	};
-	const prepared = await prepare(options);
+		...(values["public-key"] ? { publicKey: values["public-key"] } : {}),
+		...(stateInit ? { stateInit } : {}),
+		...(values.format ? { format: values.format } : {}),
+	});
 	const req = signRequest(prepared);
 	console.error(`Statement:\n  ${prepared.statement}\n`);
-	console.error(`Sign (${req.scheme}):\n  ${req.message}\n`);
+	console.error(`Sign (${req.keyType}, ${req.payloadIsDigest ? "a 32-byte digest" : "these bytes"}):\n  ${req.payloadHex}\n`);
 	if (values["dry-run"]) {
-		console.error(`Signature encoding: ${req.encoding}. Expires ${prepared.expires_at}.`);
+		console.error(`Format ${prepared.signature_format}. Expires ${prepared.expires_at}.`);
 		return 0;
 	}
 	let signer: Signer;
@@ -117,10 +133,9 @@ async function main(): Promise<number> {
 		}
 		signer = privateKeySigner(key);
 	}
-	const signature = await signer(req);
-	const result = await submit(options.link, prepared, signature);
+	const result = await complete(values.link, prepared, await signer(req));
 	console.log(JSON.stringify(result));
-	return result.status === "verified" ? 0 : result.status === "failed" ? 1 : 0;
+	return result.status === "failed" ? 1 : 0;
 }
 
 main().then(

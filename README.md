@@ -7,18 +7,23 @@ An exchange that verifies self-hosted addresses with AddressProofs sends you a
 verification link. When the address's key is held by a system rather than a
 wallet app, this library completes that verification:
 
-1. **prepare**: AddressProofs builds the statement and says exactly what to sign;
-2. **sign**: your signing function (or a raw key, for tests) signs it;
-3. **submit**: the signature goes back, and AddressProofs checks it.
+1. **prepare**: AddressProofs builds the statement and the exact payload to sign;
+2. **sign**: your signing function (or a key in software) signs the payload;
+3. **complete**: the plain signature goes back; AddressProofs wraps it into the
+   chain's proof format and checks it.
 
-Keys never leave your system: the library only sees signatures. It talks only to
-the AddressProofs host in the link, and its dependencies are the audited
-[noble](https://paulmillr.com/noble/) and [scure](https://github.com/paulmillr/scure-base)
+There is no chain logic in this library: AddressProofs prepares everything,
+your side only signs bytes, and keys never leave your system. It talks only to
+the AddressProofs host in the link. Dependencies: the audited
+[noble](https://paulmillr.com/noble/) and [scure](https://github.com/paulmillr)
 libraries.
 
-Chains: **Bitcoin** (BIP-137, or BIP-322 with your own signer), **Ethereum and
-EVM networks** (EIP-191), **Solana** (Ed25519) and **Tron** (TIP-191).
-Protocol docs: <https://addressproofs.com/docs/server-signing>.
+**Chains:** the Bitcoin family (Bitcoin, Litecoin, Dogecoin, Dash, Bitcoin
+Cash, Zcash transparent, Monacoin; Taproot too), every EVM network, Solana,
+Tron, XRP, Stellar, Lightning, Cosmos chains, Cardano, Polkadot, Kusama,
+Bittensor, Sui, IOTA, Aptos, NEAR, Tezos, Algorand, Hedera, MultiversX, Stacks,
+Kaspa, Casper, Zilliqa, VeChain, TON and Monero. The chain ids, the key type
+each uses and what else to send: <https://addressproofs.com/docs/server-signing>.
 
 ## Library
 
@@ -28,14 +33,16 @@ Node 20 or later.
 import { prove } from "@addressproofs/signer";
 
 const result = await prove({
-  link,                      // the verification's url, as the exchange shared it
-  chain: "ethereum",         // bitcoin, ethereum (or evm), solana, tron
-  address: "0x5aAe…",
+  link,                       // the verification's url, as the exchange shared it
+  chain: "cosmos-hub",        // bitcoin, ethereum (or any EVM chain id), solana, polkadot, ton…
+  address: "cosmos1…",
+  publicKey: "02a1…",         // where the address is a hash of the key (see the docs)
   sign: async (req) => {
-    // req.message is the exact text to sign, req.scheme says how,
-    // req.encoding is how to return the signature.
+    // req.keyType: secp256k1, ed25519, sr25519, bip340, bip340-taproot, …
+    // req.payload: the exact bytes (a 32-byte digest for secp256k1: sign it as is).
+    // Return the plain signature, hex or bytes (secp256k1: r‖s or r‖s‖v).
     // Show req.statement to whoever approves the signature.
-    return myHsm.signEip191(req.message);
+    return myHsm.signDigest("ops-1", req.payload);
   },
 });
 // { status: "verified", verificationId: "ver_…" }
@@ -50,12 +57,18 @@ await prove({ link, chain: "solana", address, sign: privateKeySigner(process.env
 ```
 
 `privateKeySigner` takes hex, base58 or a JSON byte array (as `solana-keygen`
-writes it), and refuses to sign for an address the key doesn't control. It does
-BIP-137 for Bitcoin (P2PKH, P2SH-P2WPKH and native SegWit); Taproot needs BIP-322
-from your own signer.
+writes it) and signs every key type: secp256k1, Ed25519 (32-byte seed or 64-byte
+secret), sr25519 (seed or 64-byte secret), BIP-340 (Taproot tweaked for you),
+Zilliqa Schnorr and Monero (the spend secret key). Cardano and other BIP32-Ed25519
+extended keys need your own signer.
 
-`prepare()`, `signRequest()` and `submit()` are exported for flows with an
-approval step between preparing and signing: submit before `expires_at`, or
+**Use the address's own key.** The library has no chain logic, so it can't
+check that a key controls an address; AddressProofs does, and a signature by
+another key fails the verification, as a wrong wallet would on the signing
+page. Check with a dry run first.
+
+`prepare()`, `signRequest()` and `complete()` are exported for flows with an
+approval step between preparing and signing: complete before `expires_at`, or
 prepare again.
 
 ## Command line
@@ -66,13 +79,14 @@ npx @addressproofs/signer --help
 # A key in an environment variable or a file (never on the command line):
 addressproofs-sign --link "<url>" --chain ethereum --address 0x5aAe… --key-env ETH_KEY
 addressproofs-sign --link "<url>" --chain solana --address 7xKX… --key-file ./id.json
+addressproofs-sign --link "<url>" --chain cosmos-hub --address cosmos1… --public-key 02a1… --key-env ATOM_KEY
 
-# Your own signing tool: it gets the message on stdin (UTF-8, no newline) and
-# ADDRESSPROOFS_CHAIN, _ADDRESS, _FORMAT, _SCHEME and _ENCODING, and prints the
-# signature on stdout.
+# Your own signing tool: it gets the payload as hex on stdin and
+# ADDRESSPROOFS_KEY_TYPE (and _CHAIN, _ADDRESS, _FORMAT, _PAYLOAD_IS_DIGEST),
+# and prints the plain signature as hex.
 addressproofs-sign --link "<url>" --chain bitcoin --address bc1q… --signer-cmd "my-hsm sign --key ops-1"
 
-# Only show what would be signed:
+# Only show the statement and what would be signed:
 addressproofs-sign --link "<url>" --chain tron --address T… --dry-run
 ```
 

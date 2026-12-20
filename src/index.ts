@@ -1,17 +1,23 @@
 // @addressproofs/signer: prove a crypto address to AddressProofs from a
-// server, an HSM or a custody platform.
+// server, an HSM or a custody platform, on any chain AddressProofs supports
+// for signing.
 //
-//   const result = await prove({ link, chain: "ethereum", address, sign });
+//   const result = await prove({ link, chain: "cosmos-hub", address, publicKey, sign });
 //
-// 1. prepare: AddressProofs builds the statement and says exactly what to sign.
-// 2. sign: your function (or privateKeySigner) signs it; keys never leave you.
-// 3. submit: the signed proof goes back, and AddressProofs checks it.
+// 1. prepare: AddressProofs builds the statement and the exact payload to sign.
+// 2. sign: your function (or privateKeySigner) signs the payload; keys never leave you.
+// 3. complete: the plain signature goes back; AddressProofs wraps it for the
+//    chain and checks it.
 //
-// The only network calls are to the AddressProofs host in the link.
-import type { Chain, Prepared, Result, SignRequest, Signer } from "./types.js";
+// There is no chain logic here, and the only network calls are to the
+// AddressProofs host in the link.
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import type { Prepared, Result, SignRequest, Signer } from "./types.js";
 
-export { addressOf, parsePrivateKey, privateKeySigner } from "./keys.js";
-export type { Chain, Prepared, Result, SignRequest, Signer } from "./types.js";
+export { parsePrivateKey, privateKeySigner } from "./keys.js";
+export type { KeyType, Prepared, Result, SignRequest, Signer } from "./types.js";
+
+export const VERSION = "0.2.0";
 
 export class AddressProofsError extends Error {
 	constructor(
@@ -47,26 +53,26 @@ export function parseLink(link: string): { base: string; id: string; secret: str
 export interface Options {
 	/** The verification's url, as the exchange shared it. */
 	link: string;
-	chain: Chain | "evm";
+	/** A chain id: bitcoin, ethereum (or any EVM chain id), solana, cosmos-hub, polkadot, ton… */
+	chain: string;
 	address: string;
-	/** Bitcoin only: "bip137" (default, not Taproot) or "bip322-simple". */
-	format?: "bip137" | "bip322-simple";
+	/** Hex. Needed where the address is only a hash of the key: XRP, Cosmos, Cardano, Sui, Aptos, Tezos, Hedera, Zilliqa, named NEAR accounts. */
+	publicKey?: string;
+	/** TON: the wallet's StateInit, base64 BOC. */
+	stateInit?: string;
+	/** Bitcoin: "bip137" or "bip322-simple" (Taproot). Polkadot family: "ed25519" for Ed25519 accounts. */
+	format?: string;
 	/** Your fetch (proxy, timeouts); defaults to the global one. */
 	fetch?: typeof fetch;
 }
 
-async function call<T>(
-	doFetch: typeof fetch,
-	url: string,
-	secret: string,
-	body: unknown,
-): Promise<T> {
+async function call<T>(doFetch: typeof fetch, url: string, secret: string, body: unknown): Promise<T> {
 	const res = await doFetch(url, {
 		method: "POST",
 		headers: {
 			Authorization: `Bearer ${secret}`,
 			"Content-Type": "application/json",
-			"User-Agent": "addressproofs-signer/0.1.0",
+			"User-Agent": `addressproofs-signer/${VERSION}`,
 		},
 		body: JSON.stringify(body),
 		signal: AbortSignal.timeout(30_000),
@@ -79,19 +85,26 @@ async function call<T>(
 		throw new AddressProofsError(`HTTP ${res.status}: not JSON`, res.status);
 	}
 	if (!res.ok) {
-		const message =
-			(data as { error?: { message?: string } } | null)?.error?.message ?? `HTTP ${res.status}`;
+		const message = (data as { error?: { message?: string } } | null)?.error?.message ?? `HTTP ${res.status}`;
 		throw new AddressProofsError(message, res.status);
 	}
 	return data as T;
 }
 
-/** Step 1: what to sign. */
+/** Only ever send to the link's host, whatever an answer says. */
+function onLinkHost(url: string, base: string): string {
+	if (new URL(url).origin !== base) throw new AddressProofsError("The address in the answer isn't on the link's host.");
+	return url;
+}
+
+/** Step 1: the statement and what to sign. */
 export async function prepare(options: Options): Promise<Prepared> {
 	const { base, id, secret } = parseLink(options.link);
 	return call<Prepared>(options.fetch ?? fetch, `${base}/api/v1/prepare/${id}`, secret, {
 		chain: options.chain,
 		address: options.address,
+		...(options.publicKey ? { public_key: options.publicKey } : {}),
+		...(options.stateInit ? { state_init: options.stateInit } : {}),
 		...(options.format ? { format: options.format } : {}),
 	});
 }
@@ -102,40 +115,35 @@ export function signRequest(prepared: Prepared): SignRequest {
 		chain: prepared.chain,
 		address: prepared.address,
 		format: prepared.signature_format,
-		message: prepared.sign.message,
+		keyType: prepared.sign.key_type,
+		payload: hexToBytes(prepared.sign.payload),
+		payloadHex: prepared.sign.payload,
+		payloadIsDigest: prepared.sign.payload_is_digest,
 		statement: prepared.statement,
-		scheme: prepared.sign.scheme,
-		encoding: prepared.sign.signature_encoding,
 	};
 }
 
-/** Step 3: send the signed proof back. */
-export async function submit(
+/** Step 3: send the plain signature back. */
+export async function complete(
 	link: string,
 	prepared: Prepared,
-	signature: string,
+	signature: string | Uint8Array,
 	options: { fetch?: typeof fetch } = {},
 ): Promise<Result> {
 	const { base, secret } = parseLink(link);
-	// Only ever to the host in the link, whatever the answer said.
-	if (new URL(prepared.submit.url).origin !== base)
-		throw new AddressProofsError("The submit address isn't on the link's host.");
-	const body = structuredClone(prepared.submit.body);
-	const proof = body.proofs[0] as { signature: string; wire_message: { signature: string } };
-	proof.signature = signature.trim();
-	proof.wire_message.signature = signature.trim();
+	const hex = typeof signature === "string" ? signature.trim().replace(/^0x/i, "") : bytesToHex(signature);
 	const r = await call<{ status: string; reason?: string }>(
 		options.fetch ?? fetch,
-		prepared.submit.url,
+		onLinkHost(prepared.complete.url, base),
 		secret,
-		body,
+		{ ...prepared.complete.body, signature: hex },
 	);
 	return { status: r.status, reason: r.reason, verificationId: prepared.verification_id };
 }
 
-/** Prepare, sign and submit in one call. */
+/** Prepare, sign and complete in one call. */
 export async function prove(options: Options & { sign: Signer }): Promise<Result> {
 	const prepared = await prepare(options);
 	const signature = await options.sign(signRequest(prepared));
-	return submit(options.link, prepared, signature, { fetch: options.fetch });
+	return complete(options.link, prepared, signature, { fetch: options.fetch });
 }
