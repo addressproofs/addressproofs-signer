@@ -18,7 +18,7 @@ import type { KeyType, Prepared, PreparedPayment, Result, SignRequest, Signer } 
 export { parsePrivateKey, privateKeySigner } from "./keys.js";
 export type { KeyType, Prepared, PreparedPayment, Result, SignRequest, Signer } from "./types.js";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.4.1";
 
 export class AddressProofsError extends Error {
 	constructor(
