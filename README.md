@@ -135,6 +135,36 @@ The exit code is 0 for verified (or needs review), 1 for failed or an error.
 - This proves control of a key. Whether an address held this way counts as
   self-hosted under a policy is for the exchange's compliance team.
 
+## What the signer trusts
+
+This library has no chain logic by design. It does not rebuild the payload
+itself: the service at the link's host builds the statement and decides which
+bytes your key signs. If that service is wrong or hostile, you would sign what
+it says. So:
+
+- Links are accepted only on `verify.addressproofs.com`, on localhost, or on
+  hosts you list yourself. Anything else is refused before a request is made.
+  If your exchange has its own signing domain, allow it:
+  - Library: `allowedHosts: ["sign.exchange.example"]` on `prove`, `prepare`,
+    `complete`, `preparePayment` and `completePayment`; `parseLink(link, allowedHosts)`.
+  - CLI: `--allow-host sign.exchange.example` (repeatable), or
+    `ADDRESSPROOFS_ALLOWED_HOSTS=sign.exchange.example,other.example`.
+  Hostnames are matched exactly, ignoring case.
+- Redirects are refused, and every request goes only to the link's host.
+- Before your signing function runs, the answer is checked: the verification id
+  is the link's, the chain and address are the ones you asked for, the key type
+  is known, the payload is hex (exactly 32 bytes when it is a digest), there is
+  a statement, and the completion url is on the link's host. Otherwise an
+  `AddressProofsError` is thrown and nothing is signed.
+
+These checks do not prove the payload matches the statement. For an HSM or
+custody platform, show `req.statement` to an approver, or restrict the key to
+signing messages where the platform allows it, so that it cannot sign a
+transaction digest. Do not let an unattended key sign whatever arrives.
+
+Upgrading from 0.3: links on any host other than the above now need
+`allowedHosts` or `--allow-host`.
+
 ## Develop
 
 ```sh

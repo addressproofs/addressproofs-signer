@@ -35,6 +35,9 @@ const HELP = `addressproofs-sign ${VERSION}: prove a crypto address to AddressPr
   --format <format>       Bitcoin: bip137 or bip322-simple; Polkadot family: ed25519;
                           EVM contract wallets: safe or erc1271
   --script <hex>          Bitcoin-family multisig: the witness (or P2SH redeem) script
+  --allow-host <host>     Also accept links on this hostname (your exchange's own signing
+                          domain); repeatable. Default: verify.addressproofs.com and
+                          localhost only. Also ADDRESSPROOFS_ALLOWED_HOSTS (comma-separated)
 
   How to sign (one of):
   --key-file <path>       A file holding the private key (hex, base58 or a JSON byte array);
@@ -92,6 +95,7 @@ async function main(): Promise<number> {
 			"state-init-file": { type: "string" },
 			format: { type: "string" },
 			script: { type: "string" },
+			"allow-host": { type: "string", multiple: true },
 			"key-file": { type: "string", multiple: true },
 			"key-env": { type: "string", multiple: true },
 			"test-payment": { type: "boolean" },
@@ -110,8 +114,14 @@ async function main(): Promise<number> {
 		console.log(HELP);
 		return values.help ? 0 : 2;
 	}
+	const allowedHosts = [
+		...(process.env.ADDRESSPROOFS_ALLOWED_HOSTS ?? "").split(","),
+		...(values["allow-host"] ?? []),
+	]
+		.map((h) => h.trim())
+		.filter(Boolean);
 	if (values["test-payment"]) {
-		const options = { link: values.link, chain: values.chain, address: values.address };
+		const options = { link: values.link, chain: values.chain, address: values.address, allowedHosts };
 		const prepared = await preparePayment(options);
 		if (!values.txid) {
 			const p = prepared.payment;
@@ -120,7 +130,7 @@ async function main(): Promise<number> {
 			);
 			return 0;
 		}
-		const result = await completePayment(values.link, prepared, values.txid);
+		const result = await completePayment(values.link, prepared, values.txid, { allowedHosts });
 		console.log(JSON.stringify(result));
 		return result.status === "failed" ? 1 : 0;
 	}
@@ -136,6 +146,7 @@ async function main(): Promise<number> {
 		link: values.link,
 		chain: values.chain,
 		address: values.address,
+		allowedHosts,
 		...(values["public-key"] ? { publicKey: values["public-key"] } : {}),
 		...(stateInit ? { stateInit } : {}),
 		...(values.format ? { format: values.format } : {}),
@@ -164,7 +175,7 @@ async function main(): Promise<number> {
 	const sigs = await Promise.all(signers.map((s) => s(req)));
 	// Several signers, or a format that takes a list (multisig, Safe): send a list.
 	const many = sigs.length > 1 || Array.isArray(prepared.complete.body.signatures);
-	const result = await complete(values.link, prepared, many ? sigs : sigs[0]);
+	const result = await complete(values.link, prepared, many ? sigs : sigs[0], { allowedHosts });
 	console.log(JSON.stringify(result));
 	return result.status === "failed" ? 1 : 0;
 }

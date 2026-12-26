@@ -5,7 +5,7 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import * as sr25519 from "@scure/sr25519";
 import { describe, expect, it } from "vitest";
-import { type KeyType, parseLink, type Prepared, privateKeySigner, prove, type SignRequest } from "../src/index.js";
+import { AddressProofsError, complete, type KeyType, parseLink, type Prepared, privateKeySigner, prove, type SignRequest } from "../src/index.js";
 
 const DIGEST = sha256(utf8ToBytes("a prepared payload"));
 const BYTES = utf8ToBytes("<Bytes>Address ownership proof via addressproofs.com.</Bytes>");
@@ -89,8 +89,8 @@ describe("links", () => {
 });
 
 describe("prove: prepare, sign, complete", () => {
-	const LINK = "https://verify.example/#v=ver_abcdefghij0123456789&k=TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
-	const prepared = (completeUrl = "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789/complete"): Prepared => ({
+	const LINK = "https://verify.addressproofs.com/#v=ver_abcdefghij0123456789&k=TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
+	const prepared = (completeUrl = "https://verify.addressproofs.com/api/v1/prepare/ver_abcdefghij0123456789/complete"): Prepared => ({
 		verification_id: "ver_abcdefghij0123456789", chain: "cosmos-hub", address: "cosmos1x", signature_format: "adr036", statement: "S",
 		issued_at: "2026-12-20T00:00:00Z",
 		sign: { key_type: "secp256k1", payload: bytesToHex(DIGEST), payload_is_digest: true },
@@ -107,14 +107,14 @@ describe("prove: prepare, sign, complete", () => {
 		const key = secp256k1.utils.randomSecretKey();
 		const r = await prove({ link: LINK, chain: "cosmos-hub", address: "cosmos1x", publicKey: "02aa", sign: privateKeySigner(key), fetch: fetchStub });
 		expect(r).toEqual({ status: "verified", reason: undefined, verificationId: "ver_abcdefghij0123456789" });
-		expect(calls[0]).toMatchObject({ url: "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789", auth: "Bearer TZwB4318brcA6sRzecKhGfT5HDDVbsdH", body: { chain: "cosmos-hub", address: "cosmos1x", public_key: "02aa" } });
+		expect(calls[0]).toMatchObject({ url: "https://verify.addressproofs.com/api/v1/prepare/ver_abcdefghij0123456789", auth: "Bearer TZwB4318brcA6sRzecKhGfT5HDDVbsdH", body: { chain: "cosmos-hub", address: "cosmos1x", public_key: "02aa" } });
 		expect(calls[1].body).toMatchObject({ chain: "cosmos-hub", public_key: "02aa", format: "adr036", issued_at: "2026-12-20T00:00:00Z" });
 		expect(calls[1].body.signature).toMatch(/^[0-9a-f]{130}$/);
 	});
 
 	it("never sends to another host than the link's", async () => {
 		const fetchStub = (async () => Response.json(prepared("https://evil.example/collect"))) as unknown as typeof fetch;
-		await expect(prove({ link: LINK, chain: "cosmos-hub", address: "x", sign: privateKeySigner(secp256k1.utils.randomSecretKey()), fetch: fetchStub })).rejects.toThrow(/link's host/);
+		await expect(prove({ link: LINK, chain: "cosmos-hub", address: "cosmos1x", sign: privateKeySigner(secp256k1.utils.randomSecretKey()), fetch: fetchStub })).rejects.toThrow(/link's host/);
 	});
 
 	it("passes on the server's error message", async () => {
@@ -124,7 +124,7 @@ describe("prove: prepare, sign, complete", () => {
 });
 
 describe("v0.3: P-256, several signers, test payments", () => {
-	const LINK = "https://verify.example/#v=ver_abcdefghij0123456789&k=TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
+	const LINK = "https://verify.addressproofs.com/#v=ver_abcdefghij0123456789&k=TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
 
 	it("p256: ECDSA over the digest, verifies with the key", async () => {
 		const { p256 } = await import("@noble/curves/nist.js");
@@ -139,7 +139,7 @@ describe("v0.3: P-256, several signers, test payments", () => {
 			verification_id: "ver_abcdefghij0123456789", chain: "bitcoin", address: "bc1q", signature_format: "bip322-full", statement: "S", issued_at: "x",
 			sign: { key_type: "secp256k1", payload: bytesToHex(DIGEST), payload_is_digest: true },
 			signers: { threshold: 2, note: "2 of 3" },
-			complete: { url: "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", script: "52ae", signatures: [] } },
+			complete: { url: "https://verify.addressproofs.com/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", script: "52ae", signatures: [] } },
 			expires_at: "2099-01-01T00:00:00Z",
 		};
 		const fetchStub = (async (url: string, init: RequestInit) => {
@@ -165,7 +165,7 @@ describe("v0.3: P-256, several signers, test payments", () => {
 					: {
 							verification_id: "ver_abcdefghij0123456789", method: "test-payment", chain: "bitcoin", address: "bc1q",
 							payment: { to: "bc1qdeposit", amount: "0.00001782" }, txid_required: false,
-							complete: { url: "https://verify.example/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", address: "bc1q", method: "test-payment", txid: "" } },
+							complete: { url: "https://verify.addressproofs.com/api/v1/prepare/ver_abcdefghij0123456789/complete", body: { chain: "bitcoin", address: "bc1q", method: "test-payment", txid: "" } },
 							expires_at: "2099-01-01T00:00:00Z",
 						},
 			);
@@ -176,5 +176,104 @@ describe("v0.3: P-256, several signers, test payments", () => {
 		const r = await completePayment(LINK, p, "ab".repeat(32), { fetch: fetchStub });
 		expect(r.status).toBe("awaiting_payment");
 		expect(bodies[1]).toMatchObject({ method: "test-payment", txid: "ab".repeat(32) });
+	});
+});
+
+describe("trusted hosts and prepare validation", () => {
+	const ID = "ver_abcdefghij0123456789";
+	const K = "TZwB4318brcA6sRzecKhGfT5HDDVbsdH";
+	const LINK = `https://verify.addressproofs.com/#v=${ID}&k=${K}`;
+	const good = (over: Record<string, unknown> = {}): Prepared =>
+		({
+			verification_id: ID, chain: "cosmos-hub", address: "cosmos1x", signature_format: "adr036", statement: "S",
+			issued_at: "2026-12-20T00:00:00Z",
+			sign: { key_type: "secp256k1", payload: bytesToHex(DIGEST), payload_is_digest: true },
+			complete: { url: `https://verify.addressproofs.com/api/v1/prepare/${ID}/complete`, body: { signature: "" } },
+			expires_at: "2099-01-01T00:00:00Z",
+			...over,
+		}) as Prepared;
+	const run = async (answer: unknown, link = LINK, extra: Record<string, unknown> = {}) => {
+		let signed = 0;
+		let fetches = 0;
+		const fetchStub = (async (url: string) => {
+			fetches++;
+			return Response.json(url.endsWith("/complete") ? { status: "verified" } : answer);
+		}) as unknown as typeof fetch;
+		const promise = prove({
+			link, chain: "cosmos-hub", address: "cosmos1x", fetch: fetchStub, ...extra,
+			sign: async () => { signed++; return "00".repeat(64); },
+		});
+		return { promise, signed: () => signed, fetches: () => fetches };
+	};
+
+	it("refuses a link on another host before any fetch", async () => {
+		const r = await run(good(), `https://evil.example/#v=${ID}&k=${K}`);
+		await expect(r.promise).rejects.toThrow(/evil\.example.*allowedHosts/s);
+		expect(r.fetches()).toBe(0);
+		expect(r.signed()).toBe(0);
+	});
+
+	it("refuses it for every entry point", async () => {
+		const link = `https://evil.example/#v=${ID}&k=${K}`;
+		const { prepare, preparePayment, completePayment } = await import("../src/index.js");
+		const o = { link, chain: "bitcoin", address: "bc1q" };
+		await expect(prepare(o)).rejects.toThrow(/not an approved/);
+		await expect(preparePayment(o)).rejects.toThrow(/not an approved/);
+		await expect(complete(link, good(), "00")).rejects.toThrow(/not an approved/);
+		await expect(completePayment(link, {} as any, "ab")).rejects.toThrow(/not an approved/);
+	});
+
+	it("admits a host in allowedHosts, case-insensitively, and localhost", async () => {
+		expect(parseLink(`https://Sign.Exchange.example/#v=${ID}&k=${K}`, ["sign.exchange.example"]).base).toBe("https://sign.exchange.example");
+		expect(parseLink(`http://localhost:8787/#v=${ID}&k=${K}`).id).toBe(ID);
+		expect(() => parseLink(`https://sign.exchange.example.evil.example/#v=${ID}&k=${K}`, ["sign.exchange.example"])).toThrow(AddressProofsError);
+		const own = `https://sign.exchange.example/#v=${ID}&k=${K}`;
+		const r = await run(good({ complete: { url: `https://sign.exchange.example/api/v1/prepare/${ID}/complete`, body: {} } }), own, { allowedHosts: ["sign.exchange.example"] });
+		await expect(r.promise).resolves.toMatchObject({ status: "verified" });
+		expect(r.signed()).toBe(1);
+	});
+
+	it("passes redirect: error to fetch", async () => {
+		let seen: RequestInit | undefined;
+		const fetchStub = (async (_u: string, init: RequestInit) => { seen = init; return Response.json(good()); }) as unknown as typeof fetch;
+		const { prepare } = await import("../src/index.js");
+		await prepare({ link: LINK, chain: "cosmos-hub", address: "cosmos1x", fetch: fetchStub });
+		expect(seen?.redirect).toBe("error");
+	});
+
+	const sign = (over: object) => ({ ...good().sign, ...over });
+	const cases: [string, unknown][] = [
+		["wrong verification id", good({ verification_id: "ver_zzzzzzzzzzzzzzzzzzzz" })],
+		["wrong chain", good({ chain: "bitcoin" })],
+		["wrong address", good({ address: "cosmos1evil" })],
+		["unknown key type", good({ sign: sign({ key_type: "rsa" }) })],
+		["digest that is not 32 bytes", good({ sign: sign({ payload: "aabb" }) })],
+		["bad hex", good({ sign: sign({ payload: "zz" }) })],
+		["odd-length hex", good({ sign: sign({ payload: "abc", payload_is_digest: false }) })],
+		["empty payload", good({ sign: sign({ payload: "", payload_is_digest: false }) })],
+		["empty statement", good({ statement: " " })],
+		["completion url off-host", good({ complete: { url: "https://evil.example/collect", body: {} } })],
+	];
+	it.each(cases)("stops before signing on %s", async (_name, answer) => {
+		const r = await run(answer);
+		await expect(r.promise).rejects.toBeInstanceOf(AddressProofsError);
+		expect(r.signed()).toBe(0);
+		expect(r.fetches()).toBe(1);
+	});
+
+	it("checks the test-payment answer", async () => {
+		const { preparePayment } = await import("../src/index.js");
+		const pay = (over: object) => ({
+			verification_id: ID, method: "test-payment", chain: "bitcoin", address: "bc1q",
+			payment: { to: "bc1qdeposit", amount: "0.00001782" }, txid_required: false,
+			complete: { url: `https://verify.addressproofs.com/api/v1/prepare/${ID}/complete`, body: {} },
+			expires_at: "2099-01-01T00:00:00Z", ...over,
+		});
+		const ask = (answer: unknown) =>
+			preparePayment({ link: LINK, chain: "bitcoin", address: "bc1q", fetch: (async () => Response.json(answer)) as unknown as typeof fetch });
+		await expect(ask(pay({}))).resolves.toMatchObject({ method: "test-payment" });
+		await expect(ask(pay({ verification_id: "ver_zzzzzzzzzzzzzzzzzzzz" }))).rejects.toThrow(/inconsistent/);
+		await expect(ask(pay({ address: "bc1qother" }))).rejects.toThrow(/inconsistent/);
+		await expect(ask(pay({ complete: { url: "https://evil.example/x", body: {} } }))).rejects.toThrow(/link's host/);
 	});
 });
