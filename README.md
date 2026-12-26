@@ -168,7 +168,7 @@ Upgrading from 0.3: links on any host other than the above now need
 ## Develop
 
 ```sh
-npm install && npm run build && npm test
+npm run prepublishOnly
 ```
 
 ## Licence

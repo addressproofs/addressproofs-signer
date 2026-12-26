@@ -41,18 +41,22 @@
 	"scripts": {
 		"build": "tsc -p tsconfig.json",
 		"test": "vitest run",
-		"prepublishOnly": "npm run build && npm test",
-		"prepare": "tsc -p tsconfig.json"
+		"prepublishOnly": "npm run security:check && npm run build && npm test",
+		"prepare": "tsc -p tsconfig.json",
+		"security:check": "npm audit --package-lock-only --include=dev --audit-level=low && npm ci --include=dev --ignore-scripts --no-audit && npm audit signatures --include=dev"
 	},
 	"dependencies": {
-		"@noble/curves": "^2.5.0",
-		"@noble/hashes": "^2.5.0",
-		"@scure/base": "^2.5.1",
-		"@scure/sr25519": "^2.5.0"
+		"@noble/curves": "2.5.1",
+		"@noble/hashes": "2.5.1",
+		"@scure/base": "2.5.1",
+		"@scure/sr25519": "2.5.0"
 	},
 	"devDependencies": {
-		"@types/node": "^24.0.0",
-		"typescript": "^6.0.3",
-		"vitest": "^4.0.0"
+		"@types/node": "24.19.5",
+		"typescript": "6.0.3",
+		"vitest": "4.1.12"
+	},
+	"allowScripts": {
+		"fsevents": false
 	}
 }
